@@ -26,11 +26,12 @@ executor = ThreadPoolExecutor(max_workers=32)
 
 import random
 
+
 def _timed_logging(method: str, path: str, **kwargs):
     urls = list(LOGGING_URLS)
     random.shuffle(urls)
     t0 = time.perf_counter_ns()
-    
+
     last_error = None
     for url in urls:
         try:
@@ -40,14 +41,18 @@ def _timed_logging(method: str, path: str, **kwargs):
         except requests.exceptions.RequestException as e:
             print(f"[FACADE] Failed to connect to {url}: {e}", flush=True)
             last_error = e
-            
+
     dt = time.perf_counter_ns() - t0
-    # Create a dummy response for failure
+
     class FailedResponse:
         status_code = 502
         text = str(last_error)
-        def json(self): return {}
+
+        def json(self):
+            return {}
+
     return FailedResponse(), dt
+
 
 def _timed_counter(method: str, path: str, **kwargs):
     t0 = time.perf_counter_ns()
@@ -55,10 +60,14 @@ def _timed_counter(method: str, path: str, **kwargs):
         resp = session.request(method, COUNTER_URL + path, timeout=2, **kwargs)
     except requests.exceptions.RequestException as e:
         print(f"[FACADE] Failed to connect to counter: {e}", flush=True)
+
         class FailedResponse:
             status_code = 502
             text = str(e)
-            def json(self): return {}
+
+            def json(self):
+                return {}
+
         resp = FailedResponse()
     dt = time.perf_counter_ns() - t0
     return resp, dt
@@ -78,7 +87,7 @@ def create_transaction():
         "user_id": user_id,
         "amount": amount,
         "timestamp": timestamp,
-        "msg": msg
+        "msg": msg,
     }
 
     f_log = executor.submit(_timed_logging, "POST", "/transaction", json=full_tx)

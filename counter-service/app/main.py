@@ -1,6 +1,7 @@
 from flask import Flask, request, jsonify
 import psycopg2
 import os
+import time
 
 app = Flask(__name__)
 
@@ -11,32 +12,37 @@ DB_NAME = os.environ.get("DB_NAME", "counter_db")
 
 
 def get_db_connection():
-    conn = psycopg2.connect(
+    return psycopg2.connect(
         host=DB_HOST, user=DB_USER, password=DB_PASS, dbname=DB_NAME
     )
-    return conn
 
 
 def init_db():
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS balances (
-            user_id VARCHAR(255) PRIMARY KEY,
-            balance BIGINT NOT NULL
-        )
-    """
-    )
-    conn.commit()
-    cur.close()
-    conn.close()
+    max_retries = 10
+    for i in range(max_retries):
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS balances (
+                    user_id VARCHAR(255) PRIMARY KEY,
+                    balance BIGINT NOT NULL
+                )
+            """
+            )
+            conn.commit()
+            cur.close()
+            conn.close()
+            print("DB initialized successfully", flush=True)
+            return True
+        except Exception as e:
+            print(f"DB init attempt {i+1} failed: {e}", flush=True)
+            time.sleep(2)
+    return False
 
 
-try:
-    init_db()
-except Exception as e:
-    print(f"Initial DB connection failed, will retry on request: {e}")
+init_db()
 
 
 @app.post("/transaction")
@@ -45,65 +51,74 @@ def apply_transaction():
     user_id = str(data["user_id"])
     amount = int(data["amount"])
 
-    conn = get_db_connection()
-    cur = conn.cursor()
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
 
-    cur.execute("SELECT balance FROM balances WHERE user_id = %s", (user_id,))
-    row = cur.fetchone()
-
-    if row is None:
-        cur_balance = amount
         cur.execute(
-            "INSERT INTO balances (user_id, balance) VALUES (%s, %s)",
-            (user_id, cur_balance),
-        )
-    else:
-        cur_balance = row[0] + amount
-        cur.execute(
-            "UPDATE balances SET balance = %s WHERE user_id = %s",
-            (cur_balance, user_id),
+            """
+            INSERT INTO balances (user_id, balance)
+            VALUES (%s, %s)
+            ON CONFLICT (user_id) 
+            DO UPDATE SET balance = balances.balance + EXCLUDED.balance
+            RETURNING balance
+        """,
+            (user_id, amount),
         )
 
-    conn.commit()
-    cur.close()
-    conn.close()
+        new_balance = cur.fetchone()[0]
+        conn.commit()
+        cur.close()
+        conn.close()
 
-    print(f"[COUNTER] User {user_id} balance: {cur_balance} ({amount:+d})")
-    return jsonify({"balance": cur_balance})
+        print(
+            f"[COUNTER] User {user_id} balance: {new_balance} ({amount:+d})", flush=True
+        )
+        return jsonify({"balance": new_balance})
+    except Exception as e:
+        print(f"[COUNTER] Error in apply_transaction: {e}", flush=True)
+        return jsonify({"error": str(e)}), 500
 
 
 @app.get("/balance/<user_id>")
 def get_balance(user_id: str):
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT balance FROM balances WHERE user_id = %s", (user_id,))
-    row = cur.fetchone()
-    cur.close()
-    conn.close()
-
-    balance = row[0] if row else 0
-    return jsonify({"balance": balance})
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT balance FROM balances WHERE user_id = %s", (user_id,))
+        row = cur.fetchone()
+        balance = row[0] if row else 0
+        cur.close()
+        conn.close()
+        return jsonify({"balance": balance})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 @app.get("/balances")
 def get_all_balances():
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT user_id, balance FROM balances")
-    rows = cur.fetchall()
-    cur.close()
-    conn.close()
-
-    balances = {row[0]: row[1] for row in rows}
-    return jsonify({"balances": balances})
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT user_id, balance FROM balances")
+        rows = cur.fetchall()
+        balances = {row[0]: row[1] for row in rows}
+        cur.close()
+        conn.close()
+        return jsonify({"balances": balances})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 @app.post("/reset")
 def reset_data():
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("DELETE FROM balances")
-    conn.commit()
-    cur.close()
-    conn.close()
-    return jsonify({"ok": True})
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("DELETE FROM balances")
+        conn.commit()
+        cur.close()
+        conn.close()
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
